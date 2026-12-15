@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>VIBRA embed host</title>
+<style>html,body,#p{margin:0;height:100%;background:#000;overflow:hidden}</style>
+</head>
+<body>
+<div id="p"></div>
+<script>
+/*
+ * VIBRA embed host. This page lives on a normal https origin, so the YouTube player inside it sends a valid
+ * Referer (the iPhone app itself runs on capacitor://localhost, which sends none -> YouTube "Error 153").
+ * The app talks to this page with postMessage; the page only accepts messages from the window that embeds it.
+ */
+(function () {
+  var parentWin = window.parent;
+  var player = null, ready = false, queue = [], tickTimer = null;
+
+  function post(m) { m.vibra = 1; try { parentWin.postMessage(m, '*'); } catch (e) {} }
+  function run(fn) { if (ready && player) { try { fn(player); } catch (e) {} } else queue.push(fn); }
+
+  window.onYouTubeIframeAPIReady = function () {
+    player = new YT.Player('p', {
+      width: '100%', height: '100%', host: 'https://www.youtube-nocookie.com',
+      playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, cc_load_policy: 0,
+        modestbranding: 1, playsinline: 1, rel: 0, enablejsapi: 1, origin: location.origin },
+      events: {
+        onReady: function () {
+          ready = true;
+          queue.splice(0).forEach(function (fn) { try { fn(player); } catch (e) {} });
+          post({ evt: 'ready' });
+          tickTimer = setInterval(function () {
+            try {
+              post({ evt: 'tick', t: player.getCurrentTime(), d: player.getDuration(),
+                l: player.getVideoLoadedFraction(), r: player.getPlaybackRate(), s: player.getPlayerState() });
+            } catch (e) {}
+          }, 250);
+        },
+        onStateChange: function (e) { post({ evt: 'state', s: e.data }); },
+        onError: function (e) { post({ evt: 'error', code: e.data }); }
+      }
+    });
+  };
+
+  window.addEventListener('message', function (e) {
+    if (e.source !== parentWin) return;
+    var m = e.data;
+    if (!m || m.vibra !== 1) return;
+    switch (m.cmd) {
+      case 'load':   run(function (p) { p.loadVideoById({ videoId: m.videoId, startSeconds: m.start || 0 }); }); break;
+      case 'play':   run(function (p) { p.playVideo(); }); break;
+      case 'pause':  run(function (p) { p.pauseVideo(); }); break;
+      case 'stop':   run(function (p) { p.stopVideo(); }); break;
+      case 'seek':   run(function (p) { p.seekTo(m.t, true); }); break;
+      case 'vol':    run(function (p) { p.setVolume(m.v); }); break;
+      case 'mute':   run(function (p) { p.mute(); }); break;
+      case 'unmute': run(function (p) { p.unMute(); }); break;
+      case 'rate':   run(function (p) { p.setPlaybackRate(m.r); }); break;
+      case 'ping':   post({ evt: ready ? 'ready' : 'booting' }); break;
+    }
+  });
+
+  var s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  s.async = true;
+  s.onerror = function () { post({ evt: 'host-error' }); };
+  document.head.appendChild(s);
+})();
+</script>
+</body>
+</html>
