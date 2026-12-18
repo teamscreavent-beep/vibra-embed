@@ -4,11 +4,30 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
+<link rel="preconnect" href="https://www.youtube.com">
+<link rel="preconnect" href="https://www.youtube-nocookie.com">
+<link rel="preconnect" href="https://i.ytimg.com">
+<link rel="preconnect" href="https://s.ytimg.com" crossorigin>
+<link rel="preload" as="script" href="https://www.youtube.com/iframe_api">
 <title>VIBRA embed host</title>
 <style>html,body,#p{margin:0;height:100%;background:#000;overflow:hidden}</style>
 </head>
 <body>
 <div id="p"></div>
+<script>
+/* Keep the page "visible" while the app is minimised or locked, so the player is not told to pause. Runs before the YouTube API. */
+(function () {
+  try {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return false; } });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return 'visible'; } });
+    Object.defineProperty(document, 'webkitHidden', { configurable: true, get: function () { return false; } });
+  } catch (e) {}
+  ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'blur'].forEach(function (n) {
+    (n === 'blur' ? window : document).addEventListener(n, function (e) { e.stopImmediatePropagation(); }, true);
+  });
+  window.addEventListener('pagehide', function (e) { e.stopImmediatePropagation(); }, true);
+})();
+</script>
 <script>
 /*
  * VIBRA embed host. This page lives on a normal https origin, so the YouTube player inside it sends a valid
@@ -18,6 +37,7 @@
 (function () {
   var parentWin = window.parent;
   var player = null, ready = false, queue = [], tickTimer = null;
+  var userPaused = false, resumeTries = 0;
 
   function post(m) { m.vibra = 1; try { parentWin.postMessage(m, '*'); } catch (e) {} }
   function run(fn) { if (ready && player) { try { fn(player); } catch (e) {} } else queue.push(fn); }
@@ -39,7 +59,15 @@
             } catch (e) {}
           }, 250);
         },
-        onStateChange: function (e) { post({ evt: 'state', s: e.data }); },
+        onStateChange: function (e) {
+          post({ evt: 'state', s: e.data });
+          if (e.data === 1) resumeTries = 0;
+          // Paused although nobody pressed Pause (the system did it): start again, a few tries at most.
+          if (e.data === 2 && !userPaused && resumeTries < 5) {
+            resumeTries++;
+            setTimeout(function () { if (!userPaused) { try { player.playVideo(); } catch (x) {} post({ evt: 'auto-resume' }); } }, 120);
+          }
+        },
         onError: function (e) { post({ evt: 'error', code: e.data }); }
       }
     });
@@ -50,10 +78,10 @@
     var m = e.data;
     if (!m || m.vibra !== 1) return;
     switch (m.cmd) {
-      case 'load':   run(function (p) { p.loadVideoById({ videoId: m.videoId, startSeconds: m.start || 0 }); }); break;
-      case 'play':   run(function (p) { p.playVideo(); }); break;
-      case 'pause':  run(function (p) { p.pauseVideo(); }); break;
-      case 'stop':   run(function (p) { p.stopVideo(); }); break;
+      case 'load':   userPaused = false; resumeTries = 0; run(function (p) { p.loadVideoById({ videoId: m.videoId, startSeconds: m.start || 0 }); }); break;
+      case 'play':   userPaused = false; run(function (p) { p.playVideo(); }); break;
+      case 'pause':  userPaused = true; run(function (p) { p.pauseVideo(); }); break;
+      case 'stop':   userPaused = true; run(function (p) { p.stopVideo(); }); break;
       case 'seek':   run(function (p) { p.seekTo(m.t, true); }); break;
       case 'vol':    run(function (p) { p.setVolume(m.v); }); break;
       case 'mute':   run(function (p) { p.mute(); }); break;
